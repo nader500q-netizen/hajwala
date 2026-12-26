@@ -4,10 +4,162 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - name: build
         run: |
           set -e
-          unzip -o mantiqa-apk-project.zip
+          mkdir -p java/b res/drawable assets obj dex
+          cat > java/b/M.java <<'JAVA'
+          package b;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import java.io.*;
+          import java.net.*;
+          import java.util.*;
+          import java.util.concurrent.*;
+          import org.json.JSONArray;
+
+          public class M extends Activity {
+            WebView w;
+            final Lan lan = new Lan();
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              getWindow().addFlags(128); // keep screen on
+              w = new WebView(this);
+              WebSettings s = w.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              s.setTextZoom(100);
+              w.setWebChromeClient(new WebChromeClient());
+              w.addJavascriptInterface(lan, "LAN");
+              setContentView(w);
+              w.loadUrl("file:///android_asset/index.html");
+            }
+            @Override protected void onPause() { super.onPause(); w.onPause(); w.pauseTimers(); }
+            @Override protected void onResume() { super.onResume(); w.onResume(); w.resumeTimers(); }
+            @Override protected void onDestroy() { lan.close(); super.onDestroy(); }
+            @Override public void onWindowFocusChanged(boolean f) {
+              super.onWindowFocusChanged(f);
+              if (f) getWindow().getDecorView().setSystemUiVisibility(5894); // immersive
+            }
+
+            static class Lan {
+              static final int PORT = 47800;
+              final Map<Integer, Peer> peers = new ConcurrentHashMap<>();
+              final Queue<String> in = new ConcurrentLinkedQueue<>();
+              ServerSocket server;
+              volatile int session, next;
+
+              class Peer {
+                final Socket s;
+                final BlockingQueue<String> out = new ArrayBlockingQueue<>(64);
+                Peer(Socket s) { this.s = s; }
+                void run(final int id, final int ses) {
+                  peers.put(id, this);
+                  in.add(id + "\t+");
+                  final Thread writer = new Thread(() -> {
+                    try {
+                      OutputStream o = s.getOutputStream();
+                      while (true) o.write((out.take() + "\n").getBytes("UTF-8"));
+                    } catch (Exception e) { quit(s); }
+                  });
+                  writer.start();
+                  try {
+                    s.setTcpNoDelay(true);
+                    s.setSoTimeout(6000);
+                    BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
+                    String line;
+                    while (ses == session && (line = r.readLine()) != null) in.add(id + "\t" + line);
+                  } catch (Exception e) { }
+                  quit(s);
+                  writer.interrupt();
+                  peers.remove(id);
+                  if (ses == session) in.add(id + "\t-");
+                }
+              }
+              static void quit(Closeable c) { try { c.close(); } catch (Exception e) { } }
+
+              @JavascriptInterface public synchronized boolean host() {
+                close();
+                try { server = new ServerSocket(PORT); } catch (IOException e) { return false; }
+                final ServerSocket ss = server;
+                final int ses = session;
+                new Thread(() -> {
+                  while (!ss.isClosed()) try {
+                    Socket s = ss.accept();
+                    if (peers.size() >= 5) { quit(s); continue; }
+                    final int id = ++next;
+                    new Thread(() -> new Peer(s).run(id, ses)).start();
+                  } catch (IOException e) { }
+                }).start();
+                return true;
+              }
+              @JavascriptInterface public synchronized void join(final String ip) {
+                close();
+                final int ses = session;
+                new Thread(() -> {
+                  try {
+                    Socket s = new Socket();
+                    s.connect(new InetSocketAddress(ip, PORT), 4000);
+                    if (ses == session) new Peer(s).run(1, ses); else quit(s);
+                  } catch (Exception e) { if (ses == session) in.add("1\t-"); }
+                }).start();
+              }
+              @JavascriptInterface public void send(int except, String msg) {
+                for (Map.Entry<Integer, Peer> p : peers.entrySet())
+                  if (p.getKey() != except) p.getValue().out.offer(msg);
+              }
+              @JavascriptInterface public String poll() {
+                JSONArray a = new JSONArray();
+                String m;
+                while ((m = in.poll()) != null) a.put(m);
+                return a.toString();
+              }
+              @JavascriptInterface public String ip() {
+                StringBuilder b = new StringBuilder();
+                try {
+                  for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces()))
+                    for (InetAddress a : Collections.list(n.getInetAddresses()))
+                      if (a instanceof Inet4Address && a.isSiteLocalAddress()) b.append(a.getHostAddress()).append(' ');
+                } catch (Exception e) { }
+                return b.toString().trim();
+              }
+              @JavascriptInterface public synchronized void close() {
+                session++;
+                if (server != null) quit(server);
+                for (Peer p : peers.values()) quit(p.s);
+                peers.clear();
+                in.clear();
+              }
+            }
+          }
+          JAVA
+          cat > AndroidManifest.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.zoneb.hajwala" android:versionCode="4" android:versionName="1.1">
+            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
+            <!-- required even for local-only Wi-Fi sockets -->
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="منطقة B" android:icon="@drawable/icon" android:hardwareAccelerated="true" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+              <activity android:name="b.M" android:exported="true" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XML
+          echo iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAMAAABlApw1AAAAElBMVEUAAAD/Wh8RERHJztbu7u5VVVUiccGQAAAAAXRSTlMAQObYZgAAA9RJREFUeNrt3dty2zAMBFBAEv//l3uZaca2eAEIgMS62udMs6eMM4pNgkTD8MaQNZwg2O3nDZws4PWVBE4a9P5CAacOev+xgBlawBBB798WMGMLmMEF6ABmbAEztoAZXIAOYMYWMIML0AHM4AJ0ADO44AHUcnwmDhBePZDhDjgkSQs45PEErG/vaXACHHPJAjjmkwFw2GIG7K1vJ9Du+lYCJehvElCC+iYC5eg/L6Ac9ecJlKb/pIDy9J8TUJ76cwRK1X9CQLn66wWUrL9aQNn6awWUrr9SQPn66wSUsL9KQHH9z9eECSik/1lPhCAAcPayEeDQXmNwB3jVFxOcAY71pYTVgFOXxQDv+iKCIyCiv5PAB3CeIQI3wGT96ydlkuAEmOhf/uQF8DchAjug0b4CqBoWAJT9f8rWABWCUWAFtOs3AHdCNEDT/61oC3AjmAQ2QLd/G6ARmAHz/TsAR4Ef4FayB/ggBAIM/fsAL4EBMOo/AIgFUYBh/xFAKjABhAtQpgDFYwnIYwHKJKA4LMGXA0z9BQAHgQOgGABlF0DSXwQQCaYBRxLA4Q4Q9ZcBrEvw3wOKGVDiAMYF0ANmBBS3AFJAeQBawKkGsPVnKArQq8X8AmC2LcEGAH8AeD3A9BLgG4BjXgRBAK4AOAvgDAScawH9/jcAR7wIHkC7/x3AsIALEXC9BQ5w3QIFuKrBAVytYACuTgAA1yDZAdc4iQDnuH7t99HuZ6Fj/Knk+2//ISHH43SrvoAQBNC9CHr9R4QEf1JW+n38Yz3BPsDZrP/yTPfvGaJJWP6uxMcSdP5vPx5CG1+5+Y0t+QND64t3Ak5V/bog7r1R0RKo6tcJez8f0Pa/E3Z/wKGtfxPsAFQFRRFd/2mA8CMOdf1XQuinlIolKPqI+0cDfgvKVBYAjHsNxoTcmz3G2blbxUOwYL+QaceWpn/Uji3Tnjmf/nEAo2DRrsUwQb6NryrCwp27IYKVe6cNu9c9+jsA5s8PyOqHnx+YP8Ehqr/gBMf0GRpJ/RVnaKZPMY3bLzrFNHuObNB93Tky/JN8+Gcp4U+z4p8nxj/RDX+mHn+qAf5cCfzJHvCzVfCn2+DPF8Kf8IQ/Ywt/yhn+nDn8SX/4sxYZftol488bxZ/4yvAzdxl/6jHDz53mHJO/jcPXN9f/hun3z/0DBoLDd/a7hGNH+y+5BQX/Hhrvq4BWleevuYsJ/zas50a47YDnVsTtAPiLNZ+7WfcD4K/3xb9g+bmjez8A/pp3HAERtoB6Aa8PICDCFpAk4PUTC0ge8PoZCTQR7PZ5DGRN7vK/AEPm+9ZVxA0MAAAAAElFTkSuQmCC | base64 -d > res/drawable/icon.png
+          echo ok > assets/index.html
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          JAR=$ANDROID_HOME/platforms/and
+          JAR=$ANDROID_HOME/platforms/android-34/android.jar
+          $BT/aapt2 compile --dir res -o res.zip
+          $BT/aapt2 link -I $JAR --manifest AndroidManifest.xml -A assets res.zip -o game.apk
+          javac --release 8 -encoding utf-8 -cp $JAR -d obj java/b/M.java
+          $BT/d8 --min-api 23 --lib $JAR --output dex $(find obj -name '*.class')
+          zip -j game.apk dex/classes.dex
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-apk
+          path: game.apk
+
