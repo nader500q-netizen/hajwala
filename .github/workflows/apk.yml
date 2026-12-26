@@ -10,17 +10,4 @@ jobs:
           set -e
           unzip -o mantiqa-apk-project.zip
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          JAR=$ANDROID_HOME/platforms/android-34/android.jar
-          mkdir -p obj dex
-          $BT/aapt2 compile --dir res -o res.zip
-          $BT/aapt2 link -I $JAR --manifest AndroidManifest.xml -A assets res.zip -o base.apk
-          javac --release 8 -encoding utf-8 -cp $JAR -d obj java/b/M.java
-          $BT/d8 --min-api 23 --lib $JAR --output dex $(find obj -name '*.class')
-          zip -j base.apk dex/classes.dex
-          $BT/zipalign -f 4 base.apk game.apk
-          keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias a -dname CN=a -keyalg RSA -validity 10000
-          $BT/apksigner sign --ks k.jks --ks-pass pass:android game.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: game-apk
-          path: game.apk
+          JAR=$ANDROID_HOME/platforms/and
